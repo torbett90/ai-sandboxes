@@ -9,6 +9,15 @@ VOLUME_NAME="oc-sandbox-home"
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(dirname "${SCRIPT_DIR}")"
 
+# Preserve explicit environment override before sourcing config
+ENV_CONTAINER_ENGINE="${CONTAINER_ENGINE:-}"
+
+# Defaults (may be overridden by ~/.oc-sandbox/config)
+SANDBOX_PORT="4096"
+SANDBOX_IMAGE=""
+CONTAINER_ENGINE=""
+PASS_ENV_VARS=()
+
 # 1. Initialize ~/.oc-sandbox on first run
 if [ ! -d "${OC_SANDBOX_DIR}" ]; then
     echo "🚀 First run detected! Initializing ${OC_SANDBOX_DIR}..."
@@ -18,6 +27,10 @@ if [ ! -d "${OC_SANDBOX_DIR}" ]; then
 # ==========================================================
 # OpenCode Sandbox Configuration
 # ==========================================================
+
+# Container engine to use: "podman", "docker", or "" for auto-detect
+# Can also be overridden per-run via: CONTAINER_ENGINE=docker oc-sandbox
+CONTAINER_ENGINE=""
 
 # Port to expose from the container to localhost (set to "" to disable)
 SANDBOX_PORT="4096"
@@ -62,36 +75,91 @@ fi
 # shellcheck disable=SC1091
 source "${OC_SANDBOX_DIR}/config"
 IMAGE_NAME="${SANDBOX_IMAGE:-$IMAGE_NAME}"
+CONTAINER_ENGINE="${ENV_CONTAINER_ENGINE:-${CONTAINER_ENGINE:-}}"
 
-# 3. Helper flags: --build-local or --pull
-if [ "$1" == "--build-local" ]; then
-    echo "🔨 Building UBI9 Base Image locally..."
-    podman build -t "${BASE_IMAGE_NAME}" "${REPO_ROOT}/base"
-    echo "🔨 Building OpenCode Harness Image locally..."
-    podman build --build-arg BASE_IMAGE="${BASE_IMAGE_NAME}" -t "${IMAGE_NAME}" "${REPO_ROOT}/harnesses/opencode"
-    exit 0
-elif [ "$1" == "--pull" ]; then
-    echo "⬇️ Pulling latest image from GHCR (${IMAGE_NAME})..."
-    podman pull "${IMAGE_NAME}"
-    exit 0
+# 3. Detect container runtime (Docker or Podman)
+detect_engine() {
+    if [ -n "${CONTAINER_ENGINE}" ]; then
+        if ! command -v "${CONTAINER_ENGINE}" >/dev/null 2>&1; then
+            echo "❌ Error: Configured container engine '${CONTAINER_ENGINE}' not found in PATH." >&2
+            exit 1
+        fi
+        echo "${CONTAINER_ENGINE}"
+        return
+    fi
+
+    if command -v podman >/dev/null 2>&1; then
+        echo "podman"
+    elif command -v docker >/dev/null 2>&1; then
+        echo "docker"
+    else
+        echo "❌ Error: Neither 'podman' nor 'docker' was found in PATH." >&2
+        exit 1
+    fi
+}
+
+ENGINE="$(detect_engine)"
+
+# Detect if the underlying runtime is Podman (handles podman-docker shims too)
+IS_PODMAN=0
+if "${ENGINE}" --version 2>/dev/null | grep -qi "podman"; then
+    IS_PODMAN=1
 fi
 
-# 4. Ensure image exists locally (pull from GHCR first; fallback to local build if not pushed yet)
-if ! podman image exists "${IMAGE_NAME}"; then
+build_local_images() {
+    echo "🔨 Building UBI9 Base Image locally (${ENGINE})..."
+    "${ENGINE}" build \
+        -f "${REPO_ROOT}/base/Containerfile" \
+        -t "${BASE_IMAGE_NAME}" \
+        "${REPO_ROOT}/base"
+
+    echo "🔨 Building OpenCode Harness Image locally (${ENGINE})..."
+    "${ENGINE}" build \
+        -f "${REPO_ROOT}/harnesses/opencode/Containerfile" \
+        --build-arg BASE_IMAGE="${BASE_IMAGE_NAME}" \
+        -t "${IMAGE_NAME}" \
+        "${REPO_ROOT}/harnesses/opencode"
+}
+
+# 4. Helper flags: --build-local or --pull
+case "${1:-}" in
+    --build-local)
+        build_local_images
+        exit 0
+        ;;
+    --pull)
+        echo "⬇️ Pulling latest image from GHCR (${IMAGE_NAME}) using ${ENGINE}..."
+        "${ENGINE}" pull "${IMAGE_NAME}"
+        exit 0
+        ;;
+esac
+
+# 5. Ensure image exists locally (pull from GHCR first; fallback to local build if not pushed yet)
+if ! "${ENGINE}" image inspect "${IMAGE_NAME}" >/dev/null 2>&1; then
     echo "📦 Image not found locally. Attempting to pull ${IMAGE_NAME} from GHCR..."
-    if ! podman pull "${IMAGE_NAME}"; then
+    if ! "${ENGINE}" pull "${IMAGE_NAME}"; then
         echo "⚠️ Pull failed (image may not be published yet or is private). Building locally instead..."
-        podman build -t "${BASE_IMAGE_NAME}" "${REPO_ROOT}/base"
-        podman build --build-arg BASE_IMAGE="${BASE_IMAGE_NAME}" -t "${IMAGE_NAME}" "${REPO_ROOT}/harnesses/opencode"
+        build_local_images
     fi
 fi
 
-# 5. Ensure persistent Podman volume exists
-if ! podman volume exists "${VOLUME_NAME}"; then
-    podman volume create "${VOLUME_NAME}" >/dev/null
+# 6. Ensure persistent volume exists
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
+
+if ! "${ENGINE}" volume inspect "${VOLUME_NAME}" >/dev/null 2>&1; then
+    "${ENGINE}" volume create "${VOLUME_NAME}" >/dev/null
+
+    # On Linux Docker with a non-1000 host UID/GID, initialize volume ownership to match host user
+    if [ "${IS_PODMAN}" -eq 0 ] && [ "$(uname -s)" = "Linux" ] && { [ "${HOST_UID}" -ne 1000 ] || [ "${HOST_GID}" -ne 1000 ]; }; then
+        "${ENGINE}" run --rm --user 0 --entrypoint chown \
+            -v "${VOLUME_NAME}:/home/sandbox:rw" \
+            "${IMAGE_NAME}" \
+            -R "${HOST_UID}:${HOST_GID}" /home/sandbox >/dev/null
+    fi
 fi
 
-# 6. Safety check: Never run directly in $HOME
+# 7. Safety check: Never run directly in $HOME
 CURRENT_DIR="$(pwd)"
 if [ "${CURRENT_DIR}" == "${HOME}" ]; then
     echo "❌ Error: Refusing to run oc-sandbox directly in your HOME directory."
@@ -99,33 +167,71 @@ if [ "${CURRENT_DIR}" == "${HOME}" ]; then
     exit 1
 fi
 
-# 7. Assemble dynamic Podman arguments
-PODMAN_ARGS=()
+# 8. Assemble dynamic runtime arguments
+ENGINE_ARGS=()
+
+# UID/GID mapping differences between Podman and Docker
+if [ "${IS_PODMAN}" -eq 1 ]; then
+    if [ "${HOST_UID}" -eq 1000 ] && [ "${HOST_GID}" -eq 1000 ]; then
+        ENGINE_ARGS+=("--userns=keep-id")
+    else
+        # Podman 4.3+ supports mapping arbitrary host UIDs to the container's sandbox user (1000:1000)
+        PODMAN_VER="$("${ENGINE}" --version | awk '{print $3}')"
+        PODMAN_MAJOR="${PODMAN_VER%%.*}"
+        PODMAN_REST="${PODMAN_VER#*.}"
+        PODMAN_MINOR="${PODMAN_REST%%.*}"
+        if [ "${PODMAN_MAJOR:-0}" -gt 4 ] || { [ "${PODMAN_MAJOR:-0}" -eq 4 ] && [ "${PODMAN_MINOR:-0}" -ge 3 ]; }; then
+            ENGINE_ARGS+=("--userns=keep-id:uid=1000,gid=1000")
+        else
+            ENGINE_ARGS+=("--userns=keep-id")
+        fi
+    fi
+elif [ "$(uname -s)" = "Linux" ] && { [ "${HOST_UID}" -ne 1000 ] || [ "${HOST_GID}" -ne 1000 ]; }; then
+    ENGINE_ARGS+=("--user" "${HOST_UID}:${HOST_GID}")
+fi
+
+# Handle enforcing SELinux hosts safely (avoid relabeling $HOME with :Z)
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = "Enforcing" ]; then
+    ENGINE_ARGS+=("--security-opt" "label=disable")
+fi
+
+# Allocate TTY only when attached to an interactive terminal
+ENGINE_ARGS+=("-i")
+if [ -t 0 ] && [ -t 1 ]; then
+    ENGINE_ARGS+=("-t")
+fi
 
 if [ -n "${SANDBOX_PORT}" ]; then
-    PODMAN_ARGS+=("-p" "127.0.0.1:${SANDBOX_PORT}:${SANDBOX_PORT}")
+    ENGINE_ARGS+=("-p" "127.0.0.1:${SANDBOX_PORT}:${SANDBOX_PORT}")
 fi
 
 for var in "${PASS_ENV_VARS[@]}"; do
-    if [ -n "${!var}" ]; then
-        PODMAN_ARGS+=("-e" "${var}=${!var}")
+    if [ -n "${!var:-}" ]; then
+        export "${var?}"
+        ENGINE_ARGS+=("-e" "${var}")
     fi
 done
 
-if [ "$1" == "--shell" ]; then
-    shift
-    CMD_ARGS=("/bin/bash" "$@")
-elif [ "$1" == "opencode" ]; then
-    CMD_ARGS=("opencode" "$@")
-else
-    CMD_ARGS=("opencode" "$@")
-fi
+case "${1:-}" in
+    --shell)
+        shift
+        CMD_ARGS=("/bin/bash" "$@")
+        ;;
+    opencode)
+        CMD_ARGS=("$@")
+        ;;
+    *)
+        CMD_ARGS=("opencode" "$@")
+        ;;
+esac
 
-# 8. Launch hardened container
+DIR_SLUG="$(basename "${CURRENT_DIR}" | tr -cs 'a-zA-Z0-9_.-' '-' | sed 's/^-//;s/-$//')"
+CONTAINER_NAME="oc-sandbox-${DIR_SLUG:-workspace}-$$"
+
+# 9. Launch hardened container
 # Note: /tmp uses 'exec' so Bun/OpenTUI can dlopen its native rendering .so library
-exec podman run --rm -it \
-    --name "oc-sandbox-$(basename "${CURRENT_DIR}")-$$" \
-    --userns=keep-id \
+exec "${ENGINE}" run --rm \
+    --name "${CONTAINER_NAME}" \
     --security-opt=no-new-privileges \
     --cap-drop=ALL \
     --read-only \
@@ -136,6 +242,6 @@ exec podman run --rm -it \
     -v "${OC_SANDBOX_DIR}:/host_home/.oc-sandbox:rw" \
     -v "${CURRENT_DIR}:/workspace:rw" \
     -w /workspace \
-    "${PODMAN_ARGS[@]}" \
+    "${ENGINE_ARGS[@]}" \
     "${IMAGE_NAME}" \
     "${CMD_ARGS[@]}"

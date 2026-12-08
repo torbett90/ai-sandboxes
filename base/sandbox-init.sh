@@ -5,6 +5,9 @@ HOST_HOME="/host_home"
 SANDBOX_HOME="/home/sandbox"
 SANDBOX_CTRL_DIR="${HOST_HOME}/${SANDBOX_DIR_NAME:-.oc-sandbox}"
 
+SYMLINK_FILES=()
+SYNC_FILES=()
+
 # Process SYMLINK_FILES and SYNC_FILES from the host sandbox config
 if [ -f "${SANDBOX_CTRL_DIR}/config" ]; then
     # shellcheck disable=SC1091

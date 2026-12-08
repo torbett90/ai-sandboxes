@@ -155,47 +155,67 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.harness.name }}-ubi9
           cache-to: type=gha,mode=max,scope=${{ matrix.harness.name }}-ubi9
 
-      - name: Run Sandbox Smoke & Security Boundary Tests
+      - name: Run Sandbox Smoke & Security Boundary Tests (Docker & Podman)
         run: |
-          echo "🧪 1. Testing Harness CLI & UBI9 tools: ${{ matrix.harness.smoke_test_cmd }}"
-          docker run --rm local-test/${{ matrix.harness.name }}:test ${{ matrix.harness.smoke_test_cmd }}
-          docker run --rm local-test/${{ matrix.harness.name }}:test rg --version
-          docker run --rm local-test/${{ matrix.harness.name }}:test fd --version
+          IMAGE="local-test/${{ matrix.harness.name }}:test"
 
-          echo "🔒 2. Testing Read-Only RootFS and Dotfile Symlinking..."
+          # Load the built image into Podman as well so both runtimes are verified
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y podman
+          fi
+          docker save "${IMAGE}" | podman load
+
+          # Prepare mock host home
           mkdir -p /tmp/mock_host_home/.oc-sandbox/skills
-          mkdir -p /tmp/mock_sandbox_home
-          chmod 777 /tmp/mock_sandbox_home
           echo "test-gitconfig" > /tmp/mock_host_home/.gitconfig
           echo 'SYMLINK_FILES=(".gitconfig")' > /tmp/mock_host_home/.oc-sandbox/config
           echo '{"test": true}' > /tmp/mock_host_home/.oc-sandbox/opencode.json
 
-          docker run --rm \
-            --read-only \
-            --tmpfs /tmp:rw \
-            -v /tmp/mock_sandbox_home:/home/sandbox:rw \
-            -v /tmp/mock_host_home:/host_home:ro \
-            -v /tmp/mock_host_home/.oc-sandbox:/host_home/.oc-sandbox:rw \
-            local-test/${{ matrix.harness.name }}:test \
-            /bin/bash -c '
-              # Verify symlink was created from config
-              [ -L /home/sandbox/.gitconfig ] || (echo "Failed to symlink .gitconfig" && exit 1)
-              # Verify opencode.json was copied into ~/.config/opencode
-              [ -f /home/sandbox/.config/opencode/opencode.json ] || (echo "Failed to copy opencode.json" && exit 1)
-              # Verify skills folder was symlinked
-              [ -L /home/sandbox/.config/opencode/skills ] || (echo "Failed to symlink skills dir" && exit 1)
-              # Verify host_home is strictly read-only
-              if touch /host_home/should_fail 2>/dev/null; then
-                echo "SECURITY FAILURE: /host_home is writable!"
-                exit 1
-              fi
-              # Verify root filesystem is strictly read-only
-              if touch /etc/should_fail 2>/dev/null; then
-                echo "SECURITY FAILURE: rootfs is writable!"
-                exit 1
-              fi
-              echo "✅ Sandbox security & symlink tests passed!"
-            '
+          run_suite() {
+            local engine="$1"
+            shift
+            local extra_args=("$@")
+            local mock_home="/tmp/mock_sandbox_home_${engine}"
+
+            rm -rf "${mock_home}"
+            mkdir -p "${mock_home}"
+            chmod 777 "${mock_home}"
+
+            echo "🧪 [${engine}] 1. Testing Harness CLI & UBI9 tools: ${{ matrix.harness.smoke_test_cmd }}"
+            "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" ${{ matrix.harness.smoke_test_cmd }}
+            "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" rg --version
+            "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" fd --version
+
+            echo "🔒 [${engine}] 2. Testing Read-Only RootFS and Dotfile Symlinking..."
+            "${engine}" run --rm \
+              "${extra_args[@]}" \
+              --security-opt=no-new-privileges \
+              --cap-drop=ALL \
+              --read-only \
+              --tmpfs /tmp:rw,exec,nosuid,size=512m \
+              --tmpfs /run:rw,noexec,nosuid,size=64m \
+              -v "${mock_home}:/home/sandbox:rw" \
+              -v /tmp/mock_host_home:/host_home:ro \
+              -v /tmp/mock_host_home/.oc-sandbox:/host_home/.oc-sandbox:rw \
+              "${IMAGE}" \
+              /bin/bash -c '
+                [ -L /home/sandbox/.gitconfig ] || (echo "Failed to symlink .gitconfig" && exit 1)
+                [ -f /home/sandbox/.config/opencode/opencode.json ] || (echo "Failed to copy opencode.json" && exit 1)
+                [ -L /home/sandbox/.config/opencode/skills ] || (echo "Failed to symlink skills dir" && exit 1)
+                if touch /host_home/should_fail 2>/dev/null; then
+                  echo "SECURITY FAILURE: /host_home is writable!"
+                  exit 1
+                fi
+                if touch /etc/should_fail 2>/dev/null; then
+                  echo "SECURITY FAILURE: rootfs is writable!"
+                  exit 1
+                fi
+                echo "✅ [${0}] Sandbox security & symlink tests passed!"
+              ' "${engine}"
+          }
+
+          run_suite docker
+          run_suite podman --userns=keep-id
 
       - name: Run Trivy Vulnerability Scanner (High/Critical)
         uses: aquasecurity/trivy-action@master
