@@ -13,10 +13,10 @@ Rootless Podman / Docker OCI sandboxes built on **Red Hat Universal Base Image 9
 | `opencode` | `@opencode/cli` (npm) | OpenCode AI coding CLI (default) |
 | `aider` | `aider-chat` (Python 3.12 pip) | Aider AI pair programming CLI |
 | `codex` | `@openai/codex` (npm) | OpenAI Codex CLI |
-| `gemini` | `@google/gemini-cli` (npm) | Google Gemini CLI |
 | `goose` | `block/goose` (GitHub release) | Block Goose AI agent CLI |
 | `cline` | `cline` (npm) | Cline CLI |
 | `pi` | `@mariozechner/pi-coding-agent` (npm) | Pi coding agent CLI |
+| `openhands` | `openhands` (Python 3.12 pip) | OpenHands CLI |
 
 ## Usage
 
@@ -30,7 +30,6 @@ oc-sandbox
 # Run a specific harness
 oc-sandbox --harness aider
 oc-sandbox --harness codex
-oc-sandbox --harness gemini
 oc-sandbox --harness goose
 oc-sandbox --harness cline
 

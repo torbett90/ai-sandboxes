@@ -1,0 +1,20 @@
+ARG BASE_IMAGE=ghcr.io/torbett90/ai-sandbox-base:latest
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Install OpenHands CLI via Python 3.12 pip
+RUN pip3 install --no-cache-dir --upgrade pip && \
+    pip3 install --no-cache-dir openhands && \
+    mkdir -p /home/sandbox/.openhands/conversations && \
+    chown -R sandbox:sandbox /home/sandbox
+
+COPY harness-entrypoint.sh /usr/local/bin/harness-entrypoint.sh
+RUN chmod +x /usr/local/bin/harness-entrypoint.sh
+
+USER sandbox
+ENV SANDBOX_DIR_NAME=".oc-sandbox"
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/local/bin/harness-entrypoint.sh"]
+CMD ["openhands"]

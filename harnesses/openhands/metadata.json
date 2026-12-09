@@ -1,0 +1,5 @@
+{
+  "name": "openhands",
+  "description": "Sandboxed OpenHands CLI AI coding harness on UBI9",
+  "smoke_test_cmd": "openhands --version"
+}
