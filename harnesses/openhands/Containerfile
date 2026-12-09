@@ -3,9 +3,9 @@ FROM ${BASE_IMAGE}
 
 USER root
 
-# Install OpenHands CLI via Python 3.12 pip
+# Install OpenHands CLI via Python 3.12 pip (authlib is imported by openhands-sdk==1.21.0 but omitted from its metadata)
 RUN pip3 install --no-cache-dir --upgrade pip && \
-    pip3 install --no-cache-dir openhands && \
+    pip3 install --no-cache-dir openhands authlib && \
     mkdir -p /home/sandbox/.openhands/conversations && \
     chown -R sandbox:sandbox /home/sandbox
 
