@@ -185,6 +185,16 @@ jobs:
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" ${{ matrix.harness.smoke_test_cmd }}
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" rg --version
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" fd --version
+            "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" /bin/bash -c '
+              python3 --version | grep -q "^Python 3\.12\." || (echo "Expected Python 3.12, got $(python3 --version)" && exit 1)
+              python --version | grep -q "^Python 3\.12\." || (echo "Expected python -> Python 3.12" && exit 1)
+              pip3 --version | grep -q "python 3\.12" || (echo "Expected pip3 -> Python 3.12" && exit 1)
+              if ls /usr/bin/python3.* 2>/dev/null | grep -vqE "^/usr/bin/python3\.12(-config)?$"; then
+                echo "Unexpected Python 3 versions found:"
+                ls -la /usr/bin/python3.*
+                exit 1
+              fi
+            '
 
             echo "🔒 [${engine}] 2. Testing Read-Only RootFS and Dotfile Symlinking..."
             "${engine}" run --rm \
