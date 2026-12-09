@@ -1,0 +1,5 @@
+{
+  "name": "cline",
+  "description": "Sandboxed Cline CLI AI coding harness on UBI9",
+  "smoke_test_cmd": "cline --version"
+}

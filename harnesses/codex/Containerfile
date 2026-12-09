@@ -1,0 +1,20 @@
+ARG BASE_IMAGE=ghcr.io/torbett90/ai-sandbox-base:latest
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Install OpenAI Codex CLI globally
+RUN npm install -g --unsafe-perm @openai/codex@latest && \
+    npm cache clean --force && \
+    mkdir -p /home/sandbox/.codex && \
+    chown -R sandbox:sandbox /home/sandbox
+
+COPY harness-entrypoint.sh /usr/local/bin/harness-entrypoint.sh
+RUN chmod +x /usr/local/bin/harness-entrypoint.sh
+
+USER sandbox
+ENV SANDBOX_DIR_NAME=".oc-sandbox"
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/local/bin/harness-entrypoint.sh"]
+CMD ["codex"]

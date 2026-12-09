@@ -1,0 +1,5 @@
+{
+  "name": "goose",
+  "description": "Sandboxed Block Goose AI agent harness on UBI9",
+  "smoke_test_cmd": "goose --version"
+}

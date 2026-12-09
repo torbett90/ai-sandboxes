@@ -3,20 +3,80 @@ set -e
 
 OC_SANDBOX_DIR="${HOME}/.oc-sandbox"
 GHCR_OWNER="torbett90"
-IMAGE_NAME="ghcr.io/${GHCR_OWNER}/ai-sandbox-opencode:latest"
 BASE_IMAGE_NAME="ghcr.io/${GHCR_OWNER}/ai-sandbox-base:latest"
-VOLUME_NAME="oc-sandbox-home"
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(dirname "${SCRIPT_DIR}")"
 
-# Preserve explicit environment override before sourcing config
+# Preserve explicit environment overrides before sourcing config
 ENV_CONTAINER_ENGINE="${CONTAINER_ENGINE:-}"
+ENV_SANDBOX_HARNESS="${SANDBOX_HARNESS:-}"
 
-# Defaults (may be overridden by ~/.oc-sandbox/config)
+# Defaults (may be overridden by ~/.oc-sandbox/config or CLI flags)
+HARNESS="opencode"
 SANDBOX_PORT="4096"
 SANDBOX_IMAGE=""
 CONTAINER_ENGINE=""
 PASS_ENV_VARS=()
+
+print_usage() {
+    cat << 'USAGE_EOF'
+Usage: oc-sandbox [OPTIONS] [HARNESS_ARGS...]
+
+Options:
+  --harness <name>   Select AI harness to run (default: opencode)
+  --list             List available harnesses in this repository
+  --build-local      Build base and selected harness image locally
+  --pull             Pull latest selected harness image from GHCR
+  --shell            Start an interactive bash shell inside the sandbox
+  -h, --help         Show this help message
+USAGE_EOF
+}
+
+list_harnesses() {
+    echo "Available AI harnesses:"
+    for meta in "${REPO_ROOT}"/harnesses/*/metadata.json; do
+        [ -f "${meta}" ] || continue
+        if command -v jq >/dev/null 2>&1; then
+            name="$(jq -r '.name' "${meta}")"
+            desc="$(jq -r '.description' "${meta}")"
+            printf "  %-12s %s\n" "${name}" "${desc}"
+        else
+            basename "$(dirname "${meta}")"
+        fi
+    done
+}
+
+# Parse launcher-level flags before forwarding remaining args to the harness
+REMAINING_ARGS=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --harness)
+            if [ "$#" -lt 2 ]; then
+                echo "❌ Error: --harness requires a harness name." >&2
+                exit 1
+            fi
+            CLI_HARNESS="$2"
+            shift 2
+            ;;
+        --harness=*)
+            CLI_HARNESS="${1#*=}"
+            shift
+            ;;
+        --list)
+            list_harnesses
+            exit 0
+            ;;
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        *)
+            REMAINING_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+set -- "${REMAINING_ARGS[@]}"
 
 # 1. Initialize ~/.oc-sandbox on first run
 if [ ! -d "${OC_SANDBOX_DIR}" ]; then
@@ -74,7 +134,13 @@ fi
 # 2. Load configuration
 # shellcheck disable=SC1091
 source "${OC_SANDBOX_DIR}/config"
-IMAGE_NAME="${SANDBOX_IMAGE:-$IMAGE_NAME}"
+HARNESS="${CLI_HARNESS:-${ENV_SANDBOX_HARNESS:-${HARNESS:-opencode}}}"
+IMAGE_NAME="${SANDBOX_IMAGE:-ghcr.io/${GHCR_OWNER}/ai-sandbox-${HARNESS}:latest}"
+if [ "${HARNESS}" = "opencode" ]; then
+    VOLUME_NAME="oc-sandbox-home"
+else
+    VOLUME_NAME="${HARNESS}-sandbox-home"
+fi
 CONTAINER_ENGINE="${ENV_CONTAINER_ENGINE:-${CONTAINER_ENGINE:-}}"
 
 # 3. Detect container runtime (Docker or Podman)
@@ -107,18 +173,25 @@ if "${ENGINE}" --version 2>/dev/null | grep -qi "podman"; then
 fi
 
 build_local_images() {
+    local harness_dir="${REPO_ROOT}/harnesses/${HARNESS}"
+    if [ ! -f "${harness_dir}/Containerfile" ]; then
+        echo "❌ Error: Unknown harness '${HARNESS}' (missing ${harness_dir}/Containerfile)." >&2
+        list_harnesses >&2
+        exit 1
+    fi
+
     echo "🔨 Building UBI9 Base Image locally (${ENGINE})..."
     "${ENGINE}" build \
         -f "${REPO_ROOT}/base/Containerfile" \
         -t "${BASE_IMAGE_NAME}" \
         "${REPO_ROOT}/base"
 
-    echo "🔨 Building OpenCode Harness Image locally (${ENGINE})..."
+    echo "🔨 Building ${HARNESS} Harness Image locally (${ENGINE})..."
     "${ENGINE}" build \
-        -f "${REPO_ROOT}/harnesses/opencode/Containerfile" \
+        -f "${harness_dir}/Containerfile" \
         --build-arg BASE_IMAGE="${BASE_IMAGE_NAME}" \
         -t "${IMAGE_NAME}" \
-        "${REPO_ROOT}/harnesses/opencode"
+        "${harness_dir}"
 }
 
 # 4. Helper flags: --build-local or --pull
@@ -217,16 +290,16 @@ case "${1:-}" in
         shift
         CMD_ARGS=("/bin/bash" "$@")
         ;;
-    opencode)
+    "${HARNESS}")
         CMD_ARGS=("$@")
         ;;
     *)
-        CMD_ARGS=("opencode" "$@")
+        CMD_ARGS=("${HARNESS}" "$@")
         ;;
 esac
 
 DIR_SLUG="$(basename "${CURRENT_DIR}" | tr -cs 'a-zA-Z0-9_.-' '-' | sed 's/^-//;s/-$//')"
-CONTAINER_NAME="oc-sandbox-${DIR_SLUG:-workspace}-$$"
+CONTAINER_NAME="${HARNESS}-sandbox-${DIR_SLUG:-workspace}-$$"
 
 # 9. Launch hardened container
 # Note: /tmp uses 'exec' so Bun/OpenTUI can dlopen its native rendering .so library

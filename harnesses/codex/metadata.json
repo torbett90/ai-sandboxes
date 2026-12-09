@@ -1,0 +1,5 @@
+{
+  "name": "codex",
+  "description": "Sandboxed OpenAI Codex CLI AI coding harness on UBI9",
+  "smoke_test_cmd": "codex --version"
+}

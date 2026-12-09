@@ -1,0 +1,5 @@
+{
+  "name": "pi",
+  "description": "Sandboxed Pi coding agent harness on UBI9",
+  "smoke_test_cmd": "pi --version"
+}

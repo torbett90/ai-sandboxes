@@ -1,0 +1,5 @@
+{
+  "name": "aider",
+  "description": "Sandboxed Aider AI pair programming harness on UBI9",
+  "smoke_test_cmd": "aider --version"
+}

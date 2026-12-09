@@ -1,0 +1,28 @@
+ARG BASE_IMAGE=ghcr.io/torbett90/ai-sandbox-base:latest
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Install Block Goose CLI static musl binary
+RUN ARCH="$(uname -m)" && \
+    if [ "${ARCH}" = "x86_64" ]; then \
+        GOOSE_ARCH="x86_64-unknown-linux-musl"; \
+    elif [ "${ARCH}" = "aarch64" ]; then \
+        GOOSE_ARCH="aarch64-unknown-linux-musl"; \
+    else \
+        echo "Unsupported architecture: ${ARCH}" && exit 1; \
+    fi && \
+    curl -fsSL "https://github.com/block/goose/releases/latest/download/goose-${GOOSE_ARCH}.tar.gz" | tar -xz -C /usr/local/bin/ ./goose && \
+    chmod +x /usr/local/bin/goose && \
+    mkdir -p /home/sandbox/.config/goose /home/sandbox/.local/share/goose && \
+    chown -R sandbox:sandbox /home/sandbox
+
+COPY harness-entrypoint.sh /usr/local/bin/harness-entrypoint.sh
+RUN chmod +x /usr/local/bin/harness-entrypoint.sh
+
+USER sandbox
+ENV SANDBOX_DIR_NAME=".oc-sandbox"
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/local/bin/harness-entrypoint.sh"]
+CMD ["goose"]

@@ -209,9 +209,13 @@ jobs:
               -v /tmp/mock_host_home/.oc-sandbox:/host_home/.oc-sandbox:rw \
               "${IMAGE}" \
               /bin/bash -c '
-                [ -L /home/sandbox/.gitconfig ] || (echo "Failed to symlink .gitconfig" && exit 1)
-                [ -f /home/sandbox/.config/opencode/opencode.json ] || (echo "Failed to copy opencode.json" && exit 1)
-                [ -L /home/sandbox/.config/opencode/skills ] || (echo "Failed to symlink skills dir" && exit 1)
+                HARNESS_NAME="$1"
+                [ -L /home/sandbox/.gitconfig ] || { echo "Failed to symlink .gitconfig"; exit 1; }
+                if [ "${HARNESS_NAME}" = "opencode" ]; then
+                  [ -f /home/sandbox/.config/opencode/opencode.json ] || { echo "Failed to copy opencode.json"; exit 1; }
+                  [ -L /home/sandbox/.config/opencode/skills ] || { echo "Failed to symlink skills dir"; exit 1; }
+                fi
+                touch /home/sandbox/.write_test && rm /home/sandbox/.write_test
                 if touch /host_home/should_fail 2>/dev/null; then
                   echo "SECURITY FAILURE: /host_home is writable!"
                   exit 1
@@ -220,8 +224,8 @@ jobs:
                   echo "SECURITY FAILURE: rootfs is writable!"
                   exit 1
                 fi
-                echo "✅ [${0}] Sandbox security & symlink tests passed!"
-              ' "${engine}"
+                echo "✅ [${0}] Sandbox security & symlink tests passed for ${HARNESS_NAME}!"
+              ' "${engine}" "${{ matrix.harness.name }}"
           }
 
           run_suite docker

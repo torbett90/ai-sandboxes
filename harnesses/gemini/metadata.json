@@ -1,0 +1,5 @@
+{
+  "name": "gemini",
+  "description": "Sandboxed Google Gemini CLI AI coding harness on UBI9",
+  "smoke_test_cmd": "gemini --version"
+}
