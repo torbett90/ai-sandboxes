@@ -24,5 +24,28 @@ for subdir in skills agents commands hooks plugins; do
     fi
 done
 
-# 3. Call the universal base init script (which symlinks dotfiles from config)
+# 3. Default interactive `opencode` to --standalone so concurrent containers
+# do not collide over ~/.local/state/opencode/service.json in the shared volume.
+if [ "${1:-}" = "opencode" ]; then
+    HAS_STANDALONE_OR_SERVER=0
+    for arg in "$@"; do
+        case "${arg}" in
+            --standalone|--server|--server=*|--help|-h|--version|-v)
+                HAS_STANDALONE_OR_SERVER=1
+                break
+                ;;
+        esac
+    done
+
+    if [ "${HAS_STANDALONE_OR_SERVER}" -eq 0 ]; then
+        case "${2:-}" in
+            ""|-*|/*|.*)
+                shift
+                set -- opencode --standalone "$@"
+                ;;
+        esac
+    fi
+fi
+
+# 4. Call the universal base init script (which symlinks dotfiles from config)
 exec /usr/local/bin/sandbox-init.sh "$@"
