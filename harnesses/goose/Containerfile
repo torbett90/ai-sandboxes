@@ -22,7 +22,10 @@ RUN chmod +x /usr/local/bin/harness-entrypoint.sh
 
 USER sandbox
 ENV SANDBOX_DIR_NAME=".oc-sandbox"
+ENV GOOSE_DISABLE_KEYRING=1
 WORKDIR /workspace
+
+EXPOSE 3000
 
 ENTRYPOINT ["/usr/local/bin/harness-entrypoint.sh"]
 CMD ["goose"]

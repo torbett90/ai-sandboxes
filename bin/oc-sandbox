@@ -10,6 +10,11 @@ REPO_ROOT="$(dirname "${SCRIPT_DIR}")"
 # Preserve explicit environment overrides before sourcing config
 ENV_CONTAINER_ENGINE="${CONTAINER_ENGINE:-}"
 ENV_SANDBOX_HARNESS="${SANDBOX_HARNESS:-}"
+ENV_SANDBOX_PORT="${SANDBOX_PORT:-}"
+ENV_SANDBOX_PORT_SET=0
+if [ "${SANDBOX_PORT+x}" = "x" ]; then
+    ENV_SANDBOX_PORT_SET=1
+fi
 
 # Defaults (may be overridden by ~/.oc-sandbox/config or CLI flags)
 HARNESS="opencode"
@@ -17,13 +22,21 @@ SANDBOX_PORT="4096"
 SANDBOX_IMAGE=""
 CONTAINER_ENGINE=""
 PASS_ENV_VARS=()
+CLI_PORT=""
+CLI_PORT_SET=0
+DESKTOP_MODE=0
+SHOW_PS=0
 
 print_usage() {
     cat << 'USAGE_EOF'
 Usage: oc-sandbox [OPTIONS] [HARNESS_ARGS...]
+       oc-sandbox ps
 
 Options:
   --harness <name>   Select AI harness to run (default: opencode)
+  --port <port>      Host/container port to forward (default: 4096, or 3000 for goose)
+  --desktop          Start harness in Desktop-compatible server mode (e.g. goose serve --tls)
+  --ps               List running oc-sandbox containers, harnesses, ports, and mounts
   --list             List available harnesses in this repository
   --build-local      Build base and selected harness image locally
   --pull             Pull latest selected harness image from GHCR
@@ -60,6 +73,28 @@ while [ "$#" -gt 0 ]; do
             ;;
         --harness=*)
             CLI_HARNESS="${1#*=}"
+            shift
+            ;;
+        --port)
+            if [ "$#" -lt 2 ]; then
+                echo "❌ Error: --port requires a port number." >&2
+                exit 1
+            fi
+            CLI_PORT="$2"
+            CLI_PORT_SET=1
+            shift 2
+            ;;
+        --port=*)
+            CLI_PORT="${1#*=}"
+            CLI_PORT_SET=1
+            shift
+            ;;
+        --desktop)
+            DESKTOP_MODE=1
+            shift
+            ;;
+        --ps)
+            SHOW_PS=1
             shift
             ;;
         --list)
@@ -135,6 +170,13 @@ fi
 # shellcheck disable=SC1091
 source "${OC_SANDBOX_DIR}/config"
 HARNESS="${CLI_HARNESS:-${ENV_SANDBOX_HARNESS:-${HARNESS:-opencode}}}"
+if [ "${CLI_PORT_SET}" -eq 1 ]; then
+    SANDBOX_PORT="${CLI_PORT}"
+elif [ "${ENV_SANDBOX_PORT_SET}" -eq 1 ]; then
+    SANDBOX_PORT="${ENV_SANDBOX_PORT}"
+elif [ "${HARNESS}" = "goose" ] && [ "${SANDBOX_PORT}" = "4096" ]; then
+    SANDBOX_PORT="3000"
+fi
 IMAGE_NAME="${SANDBOX_IMAGE:-ghcr.io/${GHCR_OWNER}/ai-sandbox-${HARNESS}:latest}"
 if [ "${HARNESS}" = "opencode" ]; then
     VOLUME_NAME="oc-sandbox-home"
@@ -194,7 +236,62 @@ build_local_images() {
         "${harness_dir}"
 }
 
-# 4. Helper flags: --build-local or --pull
+list_running_sandboxes() {
+    local ids
+    ids="$("${ENGINE}" ps -q --filter "label=oc.sandbox=true" 2>/dev/null || true)"
+    if [ -z "${ids}" ]; then
+        echo "No running oc-sandbox containers (${ENGINE})."
+        return 0
+    fi
+
+    if command -v jq >/dev/null 2>&1; then
+        printf '%-30s %-10s %-8s %-20s %-12s %s\n' "NAME" "HARNESS" "MODE" "PORTS" "STATUS" "WORKSPACE"
+        # shellcheck disable=SC2086
+        "${ENGINE}" inspect ${ids} | jq -r '.[] | [
+            (.Name | ltrimstr("/")),
+            (.Config.Labels["oc.sandbox.harness"] // "-"),
+            (.Config.Labels["oc.sandbox.mode"] // "-"),
+            (if (.Config.Labels["oc.sandbox.host_port"] // "") != "" then
+                "127.0.0.1:" + .Config.Labels["oc.sandbox.host_port"] + "->" + (.Config.Labels["oc.sandbox.container_port"] // .Config.Labels["oc.sandbox.host_port"])
+             else "-" end),
+            (.State.Status // "-"),
+            (.Config.Labels["oc.sandbox.workspace"] // ([.Mounts[]? | select(.Destination == "/workspace") | .Source][0] // "-"))
+        ] | @tsv' | while IFS=$'\t' read -r name harness mode ports status workspace; do
+            printf '%-30s %-10s %-8s %-20s %-12s %s\n' "${name}" "${harness}" "${mode}" "${ports}" "${status}" "${workspace}"
+        done
+    else
+        "${ENGINE}" ps --filter "label=oc.sandbox=true"
+    fi
+}
+
+is_port_in_use() {
+    local port="$1"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(0)
+finally:
+    s.close()
+sys.exit(1)
+' "${port}" 2>/dev/null
+        return $?
+    elif command -v ss >/dev/null 2>&1; then
+        ss -H -ltn "sport = :${port}" 2>/dev/null | grep -q .
+        return $?
+    fi
+    return 1
+}
+
+# 4. Helper subcommands/flags: ps, --build-local, or --pull
+if [ "${SHOW_PS}" -eq 1 ] || [ "${1:-}" = "ps" ]; then
+    list_running_sandboxes
+    exit 0
+fi
+
 case "${1:-}" in
     --build-local)
         build_local_images
@@ -274,29 +371,88 @@ if [ -t 0 ] && [ -t 1 ]; then
     ENGINE_ARGS+=("-t")
 fi
 
-if [ -n "${SANDBOX_PORT}" ]; then
-    ENGINE_ARGS+=("-p" "127.0.0.1:${SANDBOX_PORT}:${SANDBOX_PORT}")
+if [ "${DESKTOP_MODE}" -eq 1 ] && [ -z "${SANDBOX_PORT}" ]; then
+    if [ "${HARNESS}" = "goose" ]; then
+        SANDBOX_PORT="3000"
+    else
+        SANDBOX_PORT="4096"
+    fi
 fi
 
-for var in "${PASS_ENV_VARS[@]}"; do
+HOST_PORT=""
+CONTAINER_PORT=""
+if [ -n "${SANDBOX_PORT}" ]; then
+    CONTAINER_PORT="${SANDBOX_PORT}"
+    HOST_PORT="${SANDBOX_PORT}"
+    if [ "${CLI_PORT_SET}" -eq 0 ]; then
+        while is_port_in_use "${HOST_PORT}"; do
+            HOST_PORT=$((HOST_PORT + 1))
+        done
+        if [ "${HOST_PORT}" != "${CONTAINER_PORT}" ]; then
+            echo "ℹ️ Port ${CONTAINER_PORT} is in use; forwarding host port 127.0.0.1:${HOST_PORT} -> container:${CONTAINER_PORT}"
+        fi
+    fi
+    ENGINE_ARGS+=("-p" "127.0.0.1:${HOST_PORT}:${CONTAINER_PORT}")
+fi
+
+EXTRA_ENV_VARS=()
+if [ "${HARNESS}" = "goose" ]; then
+    while IFS= read -r var; do
+        case "${var}" in
+            GOOSE_*|OPENROUTER_API_KEY|DATABRICKS_HOST|DATABRICKS_TOKEN|OLLAMA_HOST|OPENAI_HOST|AZURE_OPENAI_API_KEY)
+                EXTRA_ENV_VARS+=("${var}")
+                ;;
+        esac
+    done < <(compgen -e)
+fi
+
+SEEN_ENV_VARS=" "
+for var in "${PASS_ENV_VARS[@]}" "${EXTRA_ENV_VARS[@]}"; do
+    case "${SEEN_ENV_VARS}" in
+        *" ${var} "*) continue ;;
+    esac
+    SEEN_ENV_VARS="${SEEN_ENV_VARS}${var} "
     if [ -n "${!var:-}" ]; then
         export "${var?}"
         ENGINE_ARGS+=("-e" "${var}")
     fi
 done
 
-case "${1:-}" in
-    --shell)
-        shift
-        CMD_ARGS=("/bin/bash" "$@")
-        ;;
-    "${HARNESS}")
-        CMD_ARGS=("$@")
-        ;;
-    *)
-        CMD_ARGS=("${HARNESS}" "$@")
-        ;;
-esac
+SANDBOX_MODE="cli"
+if [ "${DESKTOP_MODE}" -eq 1 ]; then
+    SANDBOX_MODE="desktop"
+    case "${HARNESS}" in
+        goose)
+            echo "🚀 Starting sandboxed Goose ACP server for Goose Desktop..."
+            echo "   Backend Base URL:          https://127.0.0.1:${HOST_PORT}"
+            echo "   Remote Working Directory:  /workspace"
+            CMD_ARGS=("goose" "serve" "--platform" "desktop" "--enable-scheduler" "--host" "0.0.0.0" "--port" "${CONTAINER_PORT}" "--tls" "$@")
+            ;;
+        opencode)
+            echo "🚀 Starting sandboxed OpenCode server..."
+            echo "   Server URL: http://127.0.0.1:${HOST_PORT}"
+            CMD_ARGS=("opencode" "serve" "--hostname" "0.0.0.0" "--port" "${CONTAINER_PORT}" "$@")
+            ;;
+        *)
+            echo "❌ Error: --desktop mode is not supported for harness '${HARNESS}'." >&2
+            exit 1
+            ;;
+    esac
+else
+    case "${1:-}" in
+        --shell)
+            SANDBOX_MODE="shell"
+            shift
+            CMD_ARGS=("/bin/bash" "$@")
+            ;;
+        "${HARNESS}")
+            CMD_ARGS=("$@")
+            ;;
+        *)
+            CMD_ARGS=("${HARNESS}" "$@")
+            ;;
+    esac
+fi
 
 DIR_SLUG="$(basename "${CURRENT_DIR}" | tr -cs 'a-zA-Z0-9_.-' '-' | sed 's/^-//;s/-$//')"
 CONTAINER_NAME="${HARNESS}-sandbox-${DIR_SLUG:-workspace}-$$"
@@ -305,6 +461,12 @@ CONTAINER_NAME="${HARNESS}-sandbox-${DIR_SLUG:-workspace}-$$"
 # Note: /tmp uses 'exec' so Bun/OpenTUI can dlopen its native rendering .so library
 exec "${ENGINE}" run --rm \
     --name "${CONTAINER_NAME}" \
+    --label "oc.sandbox=true" \
+    --label "oc.sandbox.harness=${HARNESS}" \
+    --label "oc.sandbox.mode=${SANDBOX_MODE}" \
+    --label "oc.sandbox.workspace=${CURRENT_DIR}" \
+    --label "oc.sandbox.host_port=${HOST_PORT}" \
+    --label "oc.sandbox.container_port=${CONTAINER_PORT}" \
     --security-opt=no-new-privileges \
     --cap-drop=ALL \
     --read-only \
