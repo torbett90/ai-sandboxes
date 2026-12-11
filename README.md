@@ -54,7 +54,21 @@ You can run multiple `oc-sandbox` instances simultaneously across different repo
 - If the default host port (`4096` for `opencode`, `3000` for `goose`) is already bound by another sandbox, `oc-sandbox` automatically selects the next available host port (e.g., `127.0.0.1:3001 -> container:3000`) unless `--port` was explicitly specified.
 - Run `oc-sandbox ps` (or `oc-sandbox --ps`) from any directory to see all running sandboxes, their harness, mode (`cli`, `desktop`, `shell`), forwarded ports, status, and host workspace mount.
 
-## Using Goose Sandbox with Goose Desktop
+## Desktop / Server Mode (`--desktop`)
+
+Use `--desktop` to run supported harnesses as a network server inside the sandbox so a desktop app, remote client, or browser UI on the host can connect to `127.0.0.1:<port>`:
+
+| Harness | Default Port | Server Command | Client / UI |
+| :--- | :--- | :--- | :--- |
+| `goose` | `3000` | `goose serve --platform desktop --enable-scheduler --host 0.0.0.0 --port 3000 --tls` | Goose Desktop (`https://127.0.0.1:3000`) |
+| `opencode` | `4096` | `opencode serve --hostname 0.0.0.0 --port 4096` | OpenCode Desktop / Web (`http://127.0.0.1:4096`) |
+| `codex` | `4500` | `codex app-server --listen ws://0.0.0.0:4500` | `codex --remote ws://127.0.0.1:4500` |
+| `openhands` | `12000` | `openhands web --host 0.0.0.0 --port 12000` | Browser Web TUI (`http://127.0.0.1:12000`) |
+| `aider` | `8501` | `aider --gui` (Streamlit headless on `0.0.0.0:8501`) | Browser Streamlit GUI (`http://127.0.0.1:8501`) |
+
+(`cline` and `pi` do not expose a container-bindable network server mode and run as interactive/CLI harnesses.)
+
+### Using Goose Sandbox with Goose Desktop
 
 You can run the Goose agent inside the hardened container while driving it from the native **Goose Desktop** app on your host:
 

@@ -16,5 +16,7 @@ USER sandbox
 ENV SANDBOX_DIR_NAME=".oc-sandbox"
 WORKDIR /workspace
 
+EXPOSE 4096
+
 ENTRYPOINT ["/usr/local/bin/harness-entrypoint.sh"]
 CMD ["opencode"]

@@ -166,6 +166,16 @@ JSON_EOF
     echo "✅ Initialized ${OC_SANDBOX_DIR}."
 fi
 
+default_port_for_harness() {
+    case "$1" in
+        goose) echo "3000" ;;
+        codex) echo "4500" ;;
+        openhands) echo "12000" ;;
+        aider) echo "8501" ;;
+        *) echo "4096" ;;
+    esac
+}
+
 # 2. Load configuration
 # shellcheck disable=SC1091
 source "${OC_SANDBOX_DIR}/config"
@@ -174,8 +184,8 @@ if [ "${CLI_PORT_SET}" -eq 1 ]; then
     SANDBOX_PORT="${CLI_PORT}"
 elif [ "${ENV_SANDBOX_PORT_SET}" -eq 1 ]; then
     SANDBOX_PORT="${ENV_SANDBOX_PORT}"
-elif [ "${HARNESS}" = "goose" ] && [ "${SANDBOX_PORT}" = "4096" ]; then
-    SANDBOX_PORT="3000"
+elif [ "${SANDBOX_PORT}" = "4096" ] && [ "${HARNESS}" != "opencode" ]; then
+    SANDBOX_PORT="$(default_port_for_harness "${HARNESS}")"
 fi
 IMAGE_NAME="${SANDBOX_IMAGE:-ghcr.io/${GHCR_OWNER}/ai-sandbox-${HARNESS}:latest}"
 if [ "${HARNESS}" = "opencode" ]; then
@@ -372,11 +382,7 @@ if [ -t 0 ] && [ -t 1 ]; then
 fi
 
 if [ "${DESKTOP_MODE}" -eq 1 ] && [ -z "${SANDBOX_PORT}" ]; then
-    if [ "${HARNESS}" = "goose" ]; then
-        SANDBOX_PORT="3000"
-    else
-        SANDBOX_PORT="4096"
-    fi
+    SANDBOX_PORT="$(default_port_for_harness "${HARNESS}")"
 fi
 
 HOST_PORT=""
@@ -433,8 +439,29 @@ if [ "${DESKTOP_MODE}" -eq 1 ]; then
             echo "   Server URL: http://127.0.0.1:${HOST_PORT}"
             CMD_ARGS=("opencode" "serve" "--hostname" "0.0.0.0" "--port" "${CONTAINER_PORT}" "$@")
             ;;
+        codex)
+            echo "🚀 Starting sandboxed Codex App Server..."
+            echo "   WebSocket URL: ws://127.0.0.1:${HOST_PORT}"
+            echo "   Connect CLI:   codex --remote ws://127.0.0.1:${HOST_PORT}"
+            CMD_ARGS=("codex" "app-server" "--listen" "ws://0.0.0.0:${CONTAINER_PORT}" "$@")
+            ;;
+        openhands)
+            echo "🚀 Starting sandboxed OpenHands Web UI..."
+            echo "   Web URL: http://127.0.0.1:${HOST_PORT}"
+            CMD_ARGS=("openhands" "web" "--host" "0.0.0.0" "--port" "${CONTAINER_PORT}" "$@")
+            ;;
+        aider)
+            echo "🚀 Starting sandboxed Aider Streamlit GUI..."
+            echo "   Web URL: http://127.0.0.1:${HOST_PORT}"
+            ENGINE_ARGS+=(
+                "-e" "STREAMLIT_SERVER_ADDRESS=0.0.0.0"
+                "-e" "STREAMLIT_SERVER_PORT=${CONTAINER_PORT}"
+                "-e" "STREAMLIT_SERVER_HEADLESS=true"
+            )
+            CMD_ARGS=("aider" "--gui" "$@")
+            ;;
         *)
-            echo "❌ Error: --desktop mode is not supported for harness '${HARNESS}'." >&2
+            echo "❌ Error: --desktop mode is not supported for harness '${HARNESS}' (no built-in network server mode)." >&2
             exit 1
             ;;
     esac

@@ -3,9 +3,9 @@ FROM ${BASE_IMAGE}
 
 USER root
 
-# Install Aider AI pair programming CLI via Python 3.12 pip
+# Install Aider AI pair programming CLI (with browser/Streamlit GUI extra) via Python 3.12 pip
 RUN pip3 install --no-cache-dir --upgrade pip && \
-    pip3 install --no-cache-dir aider-chat && \
+    pip3 install --no-cache-dir "aider-chat[browser]" && \
     mkdir -p /home/sandbox/.aider /home/sandbox/.config/aider && \
     chown -R sandbox:sandbox /home/sandbox
 
@@ -15,6 +15,8 @@ RUN chmod +x /usr/local/bin/harness-entrypoint.sh
 USER sandbox
 ENV SANDBOX_DIR_NAME=".oc-sandbox"
 WORKDIR /workspace
+
+EXPOSE 8501
 
 ENTRYPOINT ["/usr/local/bin/harness-entrypoint.sh"]
 CMD ["aider"]
