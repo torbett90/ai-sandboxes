@@ -375,6 +375,15 @@ if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = "Enf
     ENGINE_ARGS+=("--security-opt" "label=disable")
 fi
 
+# Forward host SSH agent socket if available (for passphrase-protected keys)
+if [ -n "${SSH_AUTH_SOCK:-}" ]; then
+    if [ "$(uname -s)" = "Darwin" ] && [ "${IS_PODMAN}" -eq 0 ]; then
+        ENGINE_ARGS+=("-v" "/run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock" "-e" "SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock")
+    elif [ -S "${SSH_AUTH_SOCK}" ]; then
+        ENGINE_ARGS+=("-v" "${SSH_AUTH_SOCK}:/tmp/ssh-agent.sock" "-e" "SSH_AUTH_SOCK=/tmp/ssh-agent.sock")
+    fi
+fi
+
 # Allocate TTY only when attached to an interactive terminal
 ENGINE_ARGS+=("-i")
 if [ -t 0 ] && [ -t 1 ]; then

@@ -166,8 +166,12 @@ jobs:
           docker save "${IMAGE}" | podman load
 
           # Prepare mock host home
-          mkdir -p /tmp/mock_host_home/.oc-sandbox/skills
+          mkdir -p /tmp/mock_host_home/.oc-sandbox/skills /tmp/mock_host_home/.ssh
+          chmod 700 /tmp/mock_host_home/.ssh
           echo "test-gitconfig" > /tmp/mock_host_home/.gitconfig
+          echo "test-ssh-key" > /tmp/mock_host_home/.ssh/id_ed25519
+          chmod 600 /tmp/mock_host_home/.ssh/id_ed25519
+          echo "Host github.com" > /tmp/mock_host_home/.ssh/config
           echo 'SYMLINK_FILES=(".gitconfig")' > /tmp/mock_host_home/.oc-sandbox/config
           echo '{"test": true}' > /tmp/mock_host_home/.oc-sandbox/opencode.json
 
@@ -185,6 +189,7 @@ jobs:
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" ${{ matrix.harness.smoke_test_cmd }}
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" rg --version
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" fd --version
+            "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" gh --version
             "${engine}" run --rm "${extra_args[@]}" "${IMAGE}" /bin/bash -c '
               python3 --version | grep -q "^Python 3\.12\." || (echo "Expected Python 3.12, got $(python3 --version)" && exit 1)
               python --version | grep -q "^Python 3\.12\." || (echo "Expected python -> Python 3.12" && exit 1)
@@ -211,6 +216,9 @@ jobs:
               /bin/bash -c '
                 HARNESS_NAME="$1"
                 [ -L /home/sandbox/.gitconfig ] || { echo "Failed to symlink .gitconfig"; exit 1; }
+                [ -d /home/sandbox/.ssh ] || { echo "Failed to create .ssh dir"; exit 1; }
+                [ -L /home/sandbox/.ssh/id_ed25519 ] || { echo "Failed to symlink .ssh/id_ed25519"; exit 1; }
+                [ -L /home/sandbox/.ssh/config ] || { echo "Failed to symlink .ssh/config"; exit 1; }
                 if [ "${HARNESS_NAME}" = "opencode" ]; then
                   [ -f /home/sandbox/.config/opencode/opencode.json ] || { echo "Failed to copy opencode.json"; exit 1; }
                   [ -L /home/sandbox/.config/opencode/skills ] || { echo "Failed to symlink skills dir"; exit 1; }

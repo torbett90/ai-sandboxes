@@ -26,18 +26,22 @@ RUN microdnf module enable -y nodejs:20 && \
     ln -sf /usr/bin/pip3.12 /usr/bin/pip3 && \
     ln -sf /usr/bin/pip3.12 /usr/bin/pip
 
-# Install ripgrep (rg) and fd-find (fd) static binaries for fast AI code search
+# Install ripgrep (rg), fd-find (fd), and GitHub CLI (gh) binaries
 RUN ARCH="$(uname -m)" && \
     if [ "${ARCH}" = "x86_64" ]; then \
         RG_ARCH="x86_64-unknown-linux-musl"; \
         FD_ARCH="x86_64-unknown-linux-musl"; \
+        GH_ARCH="amd64"; \
     elif [ "${ARCH}" = "aarch64" ]; then \
         RG_ARCH="aarch64-unknown-linux-gnu"; \
         FD_ARCH="aarch64-unknown-linux-gnu"; \
+        GH_ARCH="arm64"; \
     fi && \
+    GH_VERSION="2.107.0" && \
     curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-${RG_ARCH}.tar.gz" | tar -xz --strip-components=1 -C /usr/local/bin/ "ripgrep-14.1.1-${RG_ARCH}/rg" && \
     curl -fsSL "https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-v10.2.0-${FD_ARCH}.tar.gz" | tar -xz --strip-components=1 -C /usr/local/bin/ "fd-v10.2.0-${FD_ARCH}/fd" && \
-    chmod +x /usr/local/bin/rg /usr/local/bin/fd
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${GH_ARCH}.tar.gz" | tar -xz --strip-components=2 -C /usr/local/bin/ "gh_${GH_VERSION}_linux_${GH_ARCH}/bin/gh" && \
+    chmod +x /usr/local/bin/rg /usr/local/bin/fd /usr/local/bin/gh
 
 # Create the unprivileged sandbox user (UID/GID 1000 matches Crostini & standard Linux)
 RUN groupadd -g 1000 sandbox && \

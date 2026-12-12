@@ -35,5 +35,27 @@ if [ -f "${SANDBOX_CTRL_DIR}/config" ]; then
     done
 fi
 
+# Ensure SSH keys, config, and known_hosts from /host_home/.ssh are accessible
+# unless ~/.ssh was already symlinked wholesale via SYMLINK_FILES.
+if [ -d "${HOST_HOME}/.ssh" ] && [ ! -L "${SANDBOX_HOME}/.ssh" ]; then
+    mkdir -p "${SANDBOX_HOME}/.ssh"
+    chmod 700 "${SANDBOX_HOME}/.ssh"
+    for ssh_file in "${HOST_HOME}/.ssh/"*; do
+        [ -e "${ssh_file}" ] || continue
+        base_name="$(basename "${ssh_file}")"
+        case "${base_name}" in
+            authorized_keys|*.old)
+                continue
+                ;;
+        esac
+        if [ -f "${ssh_file}" ]; then
+            dest="${SANDBOX_HOME}/.ssh/${base_name}"
+            if [ ! -e "${dest}" ] || [ -L "${dest}" ]; then
+                ln -sf "${ssh_file}" "${dest}"
+            fi
+        fi
+    done
+fi
+
 # Hand off to the harness-specific command
 exec "$@"
