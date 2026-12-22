@@ -179,6 +179,10 @@ jobs:
             local engine="$1"
             shift
             local extra_args=("$@")
+            local sandbox_args=("${extra_args[@]}")
+            if [ "${engine}" = "docker" ]; then
+              sandbox_args+=(--user "$(id -u):$(id -g)")
+            fi
             local mock_home="/tmp/mock_sandbox_home_${engine}"
 
             rm -rf "${mock_home}"
@@ -203,7 +207,7 @@ jobs:
 
             echo "🔒 [${engine}] 2. Testing Read-Only RootFS and Dotfile Symlinking..."
             "${engine}" run --rm \
-              "${extra_args[@]}" \
+              "${sandbox_args[@]}" \
               --security-opt=no-new-privileges \
               --cap-drop=ALL \
               --read-only \
@@ -218,6 +222,7 @@ jobs:
                 [ -L /home/sandbox/.gitconfig ] || { echo "Failed to symlink .gitconfig"; exit 1; }
                 [ -d /home/sandbox/.ssh ] || { echo "Failed to create .ssh dir"; exit 1; }
                 [ -L /home/sandbox/.ssh/id_ed25519 ] || { echo "Failed to symlink .ssh/id_ed25519"; exit 1; }
+                [ -r /home/sandbox/.ssh/id_ed25519 ] || { echo "Failed to read .ssh/id_ed25519"; exit 1; }
                 [ -L /home/sandbox/.ssh/config ] || { echo "Failed to symlink .ssh/config"; exit 1; }
                 if [ "${HARNESS_NAME}" = "opencode" ]; then
                   [ -f /home/sandbox/.config/opencode/opencode.json ] || { echo "Failed to copy opencode.json"; exit 1; }
@@ -237,7 +242,7 @@ jobs:
           }
 
           run_suite docker
-          run_suite podman --userns=keep-id
+          run_suite podman --userns=keep-id:uid=1000,gid=1000
 
       - name: Run Trivy Vulnerability Scanner (High/Critical)
         uses: aquasecurity/trivy-action@master
